@@ -66,15 +66,21 @@ class TwinGatesGame {
   static const int startScoreGold = 90;
 
   /// Four gold stars on the inner corners of the board.
-  static const Set<Pos> startStars = {
-    Pos(1, 1),
-    Pos(1, 5),
-    Pos(5, 1),
-    Pos(5, 5),
+  ///
+  /// `final`, not `const`: [Pos] defines a custom `==`, so Dart does not
+  /// allow it in a constant set literal ("primitive equality" rule).
+  /// The set is only ever read through copies ([Set.of]), so `final`
+  /// behaves exactly the same here.
+  static final Set<Pos> startStars = {
+    const Pos(1, 1),
+    const Pos(1, 5),
+    const Pos(5, 1),
+    const Pos(5, 5),
   };
 
   /// The two teleport gates beside the middle row (one-use pair).
-  static const Set<Pos> startGates = {Pos(3, 0), Pos(3, 6)};
+  /// Same note as [startStars]: `final`, not `const`.
+  static final Set<Pos> startGates = {const Pos(3, 0), const Pos(3, 6)};
 
   /// Wooden barrier pre-placed in the centre of the board on the
   /// dark play screen. It belongs to nobody and costs no walls.
