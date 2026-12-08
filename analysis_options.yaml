@@ -1,0 +1,11 @@
+# This file configures the analyzer, which statically analyzes Dart code to
+# check for errors, warnings, and lints.
+#
+# The issues and recommendations below can be found at:
+# https://dart.dev/docs/tools/analysis
+
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # Add custom lint rules here, e.g. prefer_const_constructors
