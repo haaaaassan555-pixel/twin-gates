@@ -200,15 +200,33 @@ class TwinGatesGame {
   /// Shortest path length to the goal row, ignoring the opponent's pawn.
   /// Returns null when no path exists.
   int? distanceToGoal(Player player) {
+    final path = shortestPath(player);
+    return path == null ? null : path.length - 1;
+  }
+
+  /// BFS shortest path from the pawn's cell to the goal row, ignoring
+  /// the opponent's pawn. The first element is the pawn's current cell
+  /// and the last is on the goal row. Returns null when no path exists.
+  /// Used by the AI (follow the path, evaluate walls) and by the
+  /// wall-legality check (a wall is illegal when it leaves no path).
+  List<Pos>? shortestPath(Player player) {
     final start = posOf(player);
     final goal = player.goalRow;
-    final seen = <Pos>{start};
+    // Parent of each reached cell, for rebuilding the path.
+    final parent = <Pos, Pos?>{start: null};
     var frontier = <Pos>[start];
-    var distance = 0;
     while (frontier.isNotEmpty) {
-      if (frontier.any((p) => p.r == goal)) return distance;
-      final nextFrontier = <Pos>[];
+      final next = <Pos>[];
       for (final p in frontier) {
+        if (p.r == goal) {
+          final path = <Pos>[];
+          Pos? cur = p;
+          while (cur != null) {
+            path.add(cur);
+            cur = parent[cur];
+          }
+          return path.reversed.toList();
+        }
         for (final d in const [
           [1, 0],
           [-1, 0],
@@ -216,13 +234,14 @@ class TwinGatesGame {
           [0, -1],
         ]) {
           final n = Pos(p.r + d[0], p.c + d[1]);
-          if (!_inside(n) || seen.contains(n) || blocked(p, n)) continue;
-          seen.add(n);
-          nextFrontier.add(n);
+          if (!_inside(n) || parent.containsKey(n) || blocked(p, n)) {
+            continue;
+          }
+          parent[n] = p;
+          next.add(n);
         }
       }
-      frontier = nextFrontier;
-      distance++;
+      frontier = next;
     }
     return null;
   }
@@ -385,47 +404,138 @@ class TwinGatesGame {
     return score;
   }
 
-  /// difficulty: 0 easy, 1 medium, 2 hard.
+  /// How much a wall slows the opponent down, minus how much it slows
+  /// the AI itself (in points: each extra step is worth 10). Positive
+  /// means the wall hurts the opponent more than it hurts the AI.
+  /// Only call with a legal wall.
+  double _wallValue(Wall wall, Player me) {
+    final myBefore = distanceToGoal(me) ?? 99;
+    final oppBefore = distanceToGoal(me.opponent) ?? 99;
+    final trial = clone()..walls.add(wall);
+    final myAfter = trial.distanceToGoal(me) ?? 99;
+    final oppAfter = trial.distanceToGoal(me.opponent) ?? 99;
+    return (oppAfter - oppBefore) * 10.0 - (myAfter - myBefore) * 10.0;
+  }
+
+  /// Picks the best scored action for [me].
+  ///
+  /// [noise] is random jitter (easy is noisy, hard has none).
+  /// [wallPenalty] is an extra cost for placing a wall: easy throws
+  /// walls away, medium is careful, hard pays nothing.
+  /// [lookahead] subtracts the opponent's best reply (hard only; the
+  /// replies considered are the opponent's moves, which is where the
+  /// immediate threats live — this keeps the search fast).
+  /// [wallBonus] rewards walls that delay the opponent (hard only).
+  GameAction _bestScored(
+    List<GameAction> actions,
+    Player me,
+    Random rng, {
+    required double noise,
+    required double wallPenalty,
+    required bool lookahead,
+    bool wallBonus = false,
+  }) {
+    final path = shortestPath(me);
+    GameAction? best;
+    var bestScore = -double.infinity;
+    for (final action in actions) {
+      final trial = clone();
+      if (!trial.applyAction(action)) continue;
+      var score = trial._scoreFor(me);
+      if (action.wall != null) {
+        score -= wallPenalty;
+        if (wallBonus) score += _wallValue(action.wall!, me) * 0.5;
+      } else if (action.moveTo != null &&
+          path != null &&
+          path.contains(action.moveTo)) {
+        score += 1.5; // Stay on the shortest path to the goal.
+      }
+      if (lookahead && trial.winner == null) {
+        // The opponent's best reply, from the opponent's point of view.
+        var bestReply = -double.infinity;
+        for (final move in trial.legalMoves()) {
+          final after = trial.clone();
+          after.applyMove(move);
+          final replyScore = after._scoreFor(me.opponent);
+          if (replyScore > bestReply) bestReply = replyScore;
+        }
+        if (bestReply.isFinite) score -= bestReply * 0.85;
+      }
+      score += rng.nextDouble() * noise;
+      if (score > bestScore) {
+        bestScore = score;
+        best = action;
+      }
+    }
+    return best ?? actions.first;
+  }
+
+  /// The wolf's move.
+  ///
+  /// difficulty 0 (easy): mostly random moves, rarely a wall, and it
+  /// sometimes even misses an immediate win — a real beginner.
+  /// difficulty 1 (medium): follows its shortest path, places a wall
+  /// only when it clearly helps, with a little randomness.
+  /// difficulty 2 (hard): full evaluation — shortest path, strategic
+  /// walls that delay the opponent, and a 1-ply lookahead at the
+  /// opponent's best reply. No randomness.
   GameAction? chooseAiAction({int difficulty = 1, Random? random}) {
     final rng = random ?? Random();
     final actions = allLegalActions();
     if (actions.isEmpty) return null;
     final me = turn;
 
-    // Always take an immediate winning move.
-    for (final action in actions) {
-      if (action.moveTo != null && action.moveTo!.r == me.goalRow) {
-        return action;
+    // Immediate winning move: medium and hard always take it; easy
+    // sometimes misses it (a mistake).
+    final winning = actions
+        .where((a) => a.moveTo != null && a.moveTo!.r == me.goalRow)
+        .toList();
+    if (winning.isNotEmpty) {
+      if (difficulty == 0 && rng.nextDouble() < 0.5) {
+        // Missed the win — fall through to a random pick.
+      } else {
+        return winning.first;
       }
     }
 
-    if (difficulty == 0 && rng.nextDouble() < 0.55) {
-      final moves = actions.where((a) => a.moveTo != null).toList();
-      if (moves.isNotEmpty) return moves[rng.nextInt(moves.length)];
+    if (difficulty == 0) {
+      if (rng.nextDouble() < 0.65) {
+        // Mostly a random move; only sometimes a random wall.
+        final moves = actions.where((a) => a.moveTo != null).toList();
+        final pool = moves.isNotEmpty && rng.nextDouble() < 0.85
+            ? moves
+            : actions;
+        return pool[rng.nextInt(pool.length)];
+      }
+      return _bestScored(
+        actions,
+        me,
+        rng,
+        noise: 10.0,
+        wallPenalty: 3.0,
+        lookahead: false,
+      );
     }
 
-    final scored = <(GameAction, double)>[];
-    for (final action in actions) {
-      final trial = clone();
-      if (!trial.applyAction(action)) continue;
-      var score = trial._scoreFor(me);
-      if (action.wall != null) score -= 1.2; // Walls are a limited resource.
-      if (difficulty == 2 && trial.winner == null) {
-        // Look at the opponent's best reply.
-        var bestReply = -double.infinity;
-        for (final reply in trial.allLegalActions()) {
-          final after = trial.clone();
-          if (!after.applyAction(reply)) continue;
-          final replyScore = after._scoreFor(me.opponent);
-          if (replyScore > bestReply) bestReply = replyScore;
-        }
-        if (bestReply.isFinite) score -= bestReply * 0.85;
-      }
-      if (difficulty == 1) score += rng.nextDouble() * 2.0;
-      if (difficulty == 0) score += rng.nextDouble() * 7.0;
-      scored.add((action, score));
+    if (difficulty == 1) {
+      return _bestScored(
+        actions,
+        me,
+        rng,
+        noise: 2.0,
+        wallPenalty: 1.2,
+        lookahead: false,
+      );
     }
-    scored.sort((a, b) => b.$2.compareTo(a.$2));
-    return scored.first.$1;
+
+    return _bestScored(
+      actions,
+      me,
+      rng,
+      noise: 0.0,
+      wallPenalty: 0.0,
+      lookahead: true,
+      wallBonus: true,
+    );
   }
 }
