@@ -31,22 +31,28 @@ class TwinGatesApp extends StatelessWidget {
         fontFamily: 'Roboto',
       ),
       home: const Directionality(
-        textDirection: TextDirection.rtl,
-        child: HomeScreen(),
+        textDirection: TextDirection.ltr,
+        child: StartScreen(),
       ),
     );
   }
 }
 
-class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key});
+/// Start / splash screen (matches the reference Abdo sent):
+/// very dark green background, wooden-frame logo (4x4 green tiles with
+/// one red tile and one blue tile), gold "TWIN GATES" title, subtitle
+/// "PORTAL STRATEGY ARENA", and a wide gold-to-red "START GAME" pill.
+/// Tapping START GAME opens the existing dark play screen unchanged
+/// (vs the wolf, medium difficulty).
+class StartScreen extends StatelessWidget {
+  const StartScreen({super.key});
 
-  void _open(BuildContext context, {required bool vsAi, int difficulty = 1}) {
+  void _startGame(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => Directionality(
+        builder: (_) => const Directionality(
           textDirection: TextDirection.rtl,
-          child: GameScreen(vsAi: vsAi, difficulty: difficulty),
+          child: GameScreen(vsAi: true, difficulty: 1),
         ),
       ),
     );
@@ -57,75 +63,144 @@ class HomeScreen extends StatelessWidget {
     return Scaffold(
       backgroundColor: const Color(0xFF0B1F14),
       body: SafeArea(
-        child: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFF0B1F14), Color(0xFF14301F)],
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-            ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Spacer(flex: 2),
+              const Center(child: _TwinGatesLogo()),
+              const SizedBox(height: 36),
+              const Text(
+                'TWIN GATES',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 40,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 6,
+                  color: Color(0xFFF5A623),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'PORTAL STRATEGY ARENA',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 4,
+                  color: Color(0xFF9DB8A6),
+                ),
+              ),
+              const Spacer(flex: 2),
+              _StartGameButton(onPressed: () => _startGame(context)),
+              const Spacer(flex: 2),
+            ],
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Spacer(),
-                const Text(
-                  '🦊  🐺',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 56),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'سباق البوّابتين',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 36,
-                    fontWeight: FontWeight.w900,
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'حرّك شخصيتك إلى البوابة المقابلة، أو ضع حاجزاً خشبياً لعرقلة خصمك. '
-                  'النجمة تمنحك +10 نقاط وحاجزاً إضافياً، والبوابة تمنحك +5 نقاط. '
-                  'لكل دور 90 ثانية.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 16, height: 1.6, color: Colors.white70),
-                ),
-                const SizedBox(height: 36),
-                FilledButton.icon(
-                  onPressed: () => _open(context, vsAi: true, difficulty: 0),
-                  icon: const Icon(Icons.smart_toy_outlined),
-                  label: const Text('ضد الذئب — سهل'),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () => _open(context, vsAi: true, difficulty: 1),
-                  icon: const Icon(Icons.psychology_outlined),
-                  label: const Text('ضد الذئب — متوسط'),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () => _open(context, vsAi: true, difficulty: 2),
-                  icon: const Icon(Icons.local_fire_department_outlined),
-                  label: const Text('ضد الذئب — صعب'),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () => _open(context, vsAi: false),
-                  icon: const Icon(Icons.people_outline),
-                  label: const Text('لاعبان في الهاتف نفسه'),
-                ),
-                const Spacer(),
-                const Text(
-                  'النسخة 1.1: مؤقت 90 ثانية لكل دور، نقاط، ودردشة داخل اللعبة. '
-                  'الأصدقاء والأونلاين والدردشة الصوتية في المراحل التالية.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white54),
-                ),
-              ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The logo, built with widgets only (no image asset): a rounded
+/// wooden frame holding a 4x4 grid of green tiles, with a red tile at
+/// row 1 / column 1 and a blue tile at row 2 / column 2, as in the
+/// reference splash screen.
+class _TwinGatesLogo extends StatelessWidget {
+  const _TwinGatesLogo();
+
+  static const _green = Color(0xFF2E7D32);
+  static const _red = Color(0xFFE53935);
+  static const _blue = Color(0xFF1E88E5);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 200,
+      height: 200,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF122A1A),
+        borderRadius: BorderRadius.circular(36),
+        border: Border.all(color: const Color(0xFF8B5A2B), width: 6),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black54,
+            blurRadius: 20,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: GridView.builder(
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: 16,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 4,
+          mainAxisSpacing: 6,
+          crossAxisSpacing: 6,
+        ),
+        itemBuilder: (context, index) {
+          final color = index == 5
+              ? _red
+              : index == 10
+                  ? _blue
+                  : _green;
+          return Container(
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(8),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Wide pill button with a gold-to-red gradient, as in the reference.
+class _StartGameButton extends StatelessWidget {
+  final VoidCallback onPressed;
+
+  const _StartGameButton({required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 64,
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [
+            Color(0xFFF5A623),
+            Color(0xFFE07B39),
+            Color(0xFFE23B2E),
+          ],
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+        ),
+        borderRadius: BorderRadius.circular(99),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black45,
+            blurRadius: 12,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(99),
+          onTap: onPressed,
+          child: const Center(
+            child: Text(
+              'START GAME',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 3,
+                color: Colors.white,
+              ),
             ),
           ),
         ),
