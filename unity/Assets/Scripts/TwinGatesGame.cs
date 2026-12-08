@@ -290,7 +290,13 @@ namespace TwinGates
             int myD = DistanceToGoal(player) ?? 99;
             int oppD = DistanceToGoal(player.Opponent()) ?? 99;
             double score = (oppD - myD) * 10.0;
-            score += (WallsOf(player) - WallsOf(player.Opponent())) * 0.6;
+            // Threat awareness (same as Flutter): opponent 1 step from
+            // winning is an emergency; walls matter most in the endgame.
+            if (oppD == 1) score -= 60.0;
+            if (myD == 1) score += 25.0;
+            if (oppD == 2) score -= 15.0;
+            double wallWeight = oppD <= 2 ? 1.5 : 0.6;
+            score += (WallsOf(player) - WallsOf(player.Opponent())) * wallWeight;
             Pos me = PosOf(player);
             score += player == Player.Teal ? (6 - me.r) * 0.4 : me.r * 0.4;
             foreach (Pos s in Stars)
@@ -353,6 +359,54 @@ namespace TwinGates
             return best ?? actions[0];
         }
 
+        double BestMoveReplyScore(TwinGatesGame state, Player player)
+        {
+            double best = double.NegativeInfinity;
+            foreach (Pos mv in state.LegalMoves())
+            {
+                var after = state.Clone();
+                after.ApplyMove(mv);
+                double s = after.ScoreFor(player);
+                if (s > best) best = s;
+            }
+            return double.IsNegativeInfinity(best) ? 0.0 : best;
+        }
+
+        // Hard AI: 2-ply minimax over pruned candidates (every move +
+        // the 10 most useful walls). Same algorithm as Flutter.
+        GameAction BestMinimax(List<GameAction> actions, Player me)
+        {
+            var moves = actions.FindAll(a => a.MoveTo.HasValue);
+            var walls = actions.FindAll(a => a.PlacedWall.HasValue);
+            walls.Sort((a, b) => WallValue(b.PlacedWall.Value, me).CompareTo(WallValue(a.PlacedWall.Value, me)));
+            var candidates = new List<GameAction>(moves);
+            int added = 0;
+            foreach (GameAction w in walls)
+            {
+                if (added >= 10) break;
+                if (WallValue(w.PlacedWall.Value, me) <= 0) continue;
+                candidates.Add(w);
+                added++;
+            }
+            GameAction best = null;
+            double bestScore = double.NegativeInfinity;
+            foreach (GameAction a in candidates)
+            {
+                var trial = Clone();
+                if (!trial.ApplyAction(a)) continue;
+                double score = trial.ScoreFor(me);
+                if (a.PlacedWall.HasValue) score += WallValue(a.PlacedWall.Value, me) * 0.5;
+                if (trial.Winner == null)
+                {
+                    double oppReply = BestMoveReplyScore(trial, me.Opponent());
+                    score -= oppReply * 0.85;
+                    if (oppReply < 9000) score += BestMoveReplyScore(trial, me) * 0.15;
+                }
+                if (score > bestScore) { bestScore = score; best = a; }
+            }
+            return best ?? actions[0];
+        }
+
         // difficulty: 0 سهل، 1 متوسط، 2 صعب
         public GameAction ChooseAiAction(int difficulty = 1, Random rng = null)
         {
@@ -377,8 +431,22 @@ namespace TwinGates
                 return BestScored(actions, me, rng, 10.0, 3.0, false);
             }
             if (difficulty == 1)
+            {
+                if ((DistanceToGoal(me.Opponent()) ?? 99) == 1)
+                {
+                    GameAction bestWall = null;
+                    double bestValue = 0.0;
+                    foreach (GameAction a in actions)
+                    {
+                        if (!a.PlacedWall.HasValue) continue;
+                        double v = WallValue(a.PlacedWall.Value, me);
+                        if (v > bestValue) { bestValue = v; bestWall = a; }
+                    }
+                    if (bestWall != null) return bestWall;
+                }
                 return BestScored(actions, me, rng, 2.0, 1.2, false);
-            return BestScored(actions, me, rng, 0.0, 0.0, true, true);
+            }
+            return BestMinimax(actions, me);
         }
     }
 }
