@@ -1,76 +1,95 @@
-import '../lib/game_logic.dart';
-
-void expectTrue(bool value, String label) {
-  if (!value) throw StateError('FAILED: $label');
-  print('OK: $label');
-}
+import 'package:flutter_test/flutter_test.dart';
+import 'package:twin_gates/game_logic.dart';
 
 void main() {
-  // Dark play-screen defaults: 10 walls each, 4 stars, 2 gates,
-  // a pre-placed centre wall, and starting scores 120 / 90.
-  final fresh = TwinGatesGame();
-  expectTrue(fresh.tealWalls == 10, '10 walls for teal by default');
-  expectTrue(fresh.goldWalls == 10, '10 walls for gold by default');
-  expectTrue(fresh.stars.length == 4, 'four stars by default');
-  expectTrue(
-    fresh.stars.containsAll(
-      const [Pos(1, 1), Pos(1, 5), Pos(5, 1), Pos(5, 5)],
-    ),
-    'stars on the inner corners',
-  );
-  expectTrue(fresh.gates.length == 2, 'two teleport gates by default');
-  expectTrue(
-    fresh.gates.containsAll(const [Pos(3, 0), Pos(3, 6)]),
-    'gates beside the middle row',
-  );
-  expectTrue(
-    fresh.walls.contains(TwinGatesGame.centreWall),
-    'centre wall pre-placed',
-  );
-  expectTrue(
-    fresh.blocked(const Pos(3, 2), const Pos(4, 2)),
-    'centre wall blocks crossing it',
-  );
-  expectTrue(fresh.tealScore == 120, 'teal starts on 120 points');
-  expectTrue(fresh.goldScore == 90, 'gold starts on 90 points');
+  group('dark play-screen defaults (v1.1)', () {
+    final fresh = TwinGatesGame();
 
-  final game = TwinGatesGame();
-  expectTrue(game.distanceToGoal(Player.teal) == 6, 'teal start distance');
-  expectTrue(game.distanceToGoal(Player.gold) == 6, 'gold start distance');
-  expectTrue(game.legalMoves().contains(const Pos(5, 3)), 'forward move');
-  expectTrue(game.applyMove(const Pos(5, 3)), 'apply move');
-  expectTrue(game.turn == Player.gold, 'turn switches');
-  expectTrue(game.applyWall(const Wall(4, 2, true)), 'apply horizontal wall');
-  expectTrue(game.goldWalls == 9, 'wall count decreases from 10');
-  expectTrue(
-    game.wallError(const Wall(4, 2, false)) != null,
-    'crossing walls rejected',
-  );
+    test('10 walls per player by default', () {
+      expect(fresh.tealWalls, 10);
+      expect(fresh.goldWalls, 10);
+    });
 
-  final aiGame = TwinGatesGame(turn: Player.gold);
-  final action = aiGame.chooseAiAction(difficulty: 2);
-  expectTrue(action != null, 'AI chooses an action');
-  expectTrue(aiGame.applyAction(action!), 'AI action is legal');
+    test('four stars on the inner corners', () {
+      expect(fresh.stars.length, 4);
+      expect(
+        fresh.stars,
+        containsAll(const [Pos(1, 1), Pos(1, 5), Pos(5, 1), Pos(5, 5)]),
+      );
+    });
 
-  final starGame = TwinGatesGame(teal: const Pos(5, 2), turn: Player.teal);
-  expectTrue(starGame.applyMove(const Pos(5, 1)), 'move onto star');
-  expectTrue(starGame.tealWalls == 11, 'star grants extra wall');
-  expectTrue(starGame.tealScore == 130, 'star grants +10 points');
+    test('two teleport gates beside the middle row', () {
+      expect(fresh.gates.length, 2);
+      expect(fresh.gates, containsAll(const [Pos(3, 0), Pos(3, 6)]));
+    });
 
-  // Teleport gate: landing on (3,0) jumps to (3,6), +5 points,
-  // and both gates disappear (one-use pair).
-  final gateGame = TwinGatesGame(teal: const Pos(3, 1), turn: Player.teal);
-  expectTrue(gateGame.applyMove(const Pos(3, 0)), 'move onto gate');
-  expectTrue(gateGame.teal == const Pos(3, 6), 'gate teleports pawn');
-  expectTrue(gateGame.gates.isEmpty, 'gates consumed after teleport');
-  expectTrue(gateGame.tealScore == 125, 'gate grants +5 points');
+    test('centre wall is pre-placed and blocks crossing it', () {
+      expect(fresh.walls, contains(TwinGatesGame.centreWall));
+      expect(fresh.blocked(const Pos(3, 2), const Pos(4, 2)), isTrue);
+    });
 
-  // Passing the turn (90-second timer expiry) switches the turn
-  // without moving any pawn.
-  final passGame = TwinGatesGame();
-  expectTrue(passGame.passTurn(), 'pass turn');
-  expectTrue(passGame.turn == Player.gold, 'pass switches turn');
-  expectTrue(passGame.teal == const Pos(6, 3), 'pass does not move pawn');
+    test('starting scores are 120 / 90', () {
+      expect(fresh.tealScore, 120);
+      expect(fresh.goldScore, 90);
+    });
+  });
 
-  print('All Twin Gates logic tests passed.');
+  group('movement and walls', () {
+    test('shortest path is 7, not 6: the centre wall forces a detour', () {
+      // The pre-placed centre wall blocks the straight column-3 crossing
+      // between rows 3 and 4, so the shortest path detours one square
+      // sideways (e.g. through column 4). Verified by BFS.
+      final game = TwinGatesGame();
+      expect(game.distanceToGoal(Player.teal), 7);
+      expect(game.distanceToGoal(Player.gold), 7);
+    });
+
+    test('move forward and turn switches', () {
+      final game = TwinGatesGame();
+      expect(game.legalMoves(), contains(const Pos(5, 3)));
+      expect(game.applyMove(const Pos(5, 3)), isTrue);
+      expect(game.turn, Player.gold);
+    });
+
+    test('placing a wall decreases the wall count and crossing walls are rejected', () {
+      final game = TwinGatesGame();
+      game.applyMove(const Pos(5, 3));
+      expect(game.applyWall(const Wall(4, 2, true)), isTrue);
+      expect(game.goldWalls, 9);
+      expect(game.wallError(const Wall(4, 2, false)), isNotNull);
+    });
+  });
+
+  group('AI', () {
+    test('AI chooses a legal action', () {
+      final aiGame = TwinGatesGame(turn: Player.gold);
+      final action = aiGame.chooseAiAction(difficulty: 2);
+      expect(action, isNotNull);
+      expect(aiGame.applyAction(action!), isTrue);
+    });
+  });
+
+  group('stars, gates and passing', () {
+    test('star grants an extra wall and +10 points', () {
+      final starGame = TwinGatesGame(teal: const Pos(5, 2), turn: Player.teal);
+      expect(starGame.applyMove(const Pos(5, 1)), isTrue);
+      expect(starGame.tealWalls, 11);
+      expect(starGame.tealScore, 130);
+    });
+
+    test('gate teleports the pawn, is consumed, and grants +5 points', () {
+      final gateGame = TwinGatesGame(teal: const Pos(3, 1), turn: Player.teal);
+      expect(gateGame.applyMove(const Pos(3, 0)), isTrue);
+      expect(gateGame.teal, const Pos(3, 6));
+      expect(gateGame.gates, isEmpty);
+      expect(gateGame.tealScore, 125);
+    });
+
+    test('passing the turn (90-second timer expiry) switches the turn without moving', () {
+      final passGame = TwinGatesGame();
+      expect(passGame.passTurn(), isTrue);
+      expect(passGame.turn, Player.gold);
+      expect(passGame.teal, const Pos(6, 3));
+    });
+  });
 }
