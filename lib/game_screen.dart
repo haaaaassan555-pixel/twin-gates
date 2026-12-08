@@ -4,9 +4,12 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'achievements.dart';
+import 'challenges.dart';
 import 'characters.dart';
 import 'game_logic.dart';
 import 'game_sounds.dart';
+import 'leaderboard.dart';
 import 'profile_store.dart';
 import 'result_screen.dart';
 
@@ -53,6 +56,10 @@ class _GameScreenState extends State<GameScreen> {
   bool _resultShown = false;
   // Stars the profile player collected this game (+10 coins each).
   int _starsCollected = 0;
+  // Counters for achievements (Phases 9-12): the player's own moves
+  // and walls placed this game.
+  int _playerMoves = 0;
+  int _wallsPlaced = 0;
   Timer? _turnTimer;
   int secondsLeft = 90;
   final List<_ChatMessage> _chatMessages = [];
@@ -94,6 +101,18 @@ class _GameScreenState extends State<GameScreen> {
       won: won,
       starCoinsCollected: _starsCollected * PlayerProfile.starCoins,
     );
+    // Offline achievements / challenges / weekly stats (Phases 9-12).
+    AchievementsStore.instance.recordGameResult(
+      won: won,
+      difficulty: widget.difficulty,
+      starsInGame: _starsCollected,
+      moves: _playerMoves,
+      wallsPlaced: _wallsPlaced,
+    );
+    ChallengeStore.instance.recordEvent(
+      won ? ChallengeEvent.gameWon : ChallengeEvent.gamePlayed,
+    );
+    WeeklyStatsStore.instance.recordGame(won: won);
     Future.delayed(const Duration(milliseconds: 1100), () {
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
@@ -199,6 +218,8 @@ class _GameScreenState extends State<GameScreen> {
       aiThinking = false;
       _resultShown = false;
       _starsCollected = 0;
+      _playerMoves = 0;
+      _wallsPlaced = 0;
       _chatMessages.clear();
     });
     _restartTurnTimer();
@@ -261,10 +282,12 @@ class _GameScreenState extends State<GameScreen> {
       success = game.applyMove(pos);
     });
     if (success) {
+      if (wasTeal) _playerMoves++;
       // A star taken by the profile player pays +10 coins at once.
       if (wasTeal && game.stars.length < starsBefore) {
         _starsCollected++;
         PlayerProfile.instance.addCoins(PlayerProfile.starCoins);
+        ChallengeStore.instance.recordEvent(ChallengeEvent.starCollected);
       }
       if (game.stars.length < starsBefore) {
         GameSounds.instance.star();
@@ -291,6 +314,9 @@ class _GameScreenState extends State<GameScreen> {
       pendingWall = null;
     });
     if (success) {
+      // _confirmWall is only ever called from the human UI.
+      _wallsPlaced++;
+      ChallengeStore.instance.recordEvent(ChallengeEvent.wallPlaced);
       GameSounds.instance.wall();
       _buzz();
       _afterHumanAction();
@@ -634,6 +660,30 @@ class _GameScreenState extends State<GameScreen> {
                                       ),
                                     ),
                                   ),
+                                // Win / lose celebration, shown during
+                                // the 1100ms pause before the result
+                                // screen: winner pawn scales up with a
+                                // gold star burst and confetti dots,
+                                // loser pawn shrinks and fades.
+                                if (game.winner != null)
+                                  _CelebrationOverlay(
+                                    winnerCharacter:
+                                        game.winner == Player.teal
+                                        ? PlayerProfile
+                                              .instance
+                                              .selectedCharacter
+                                        : PlayerProfile
+                                              .instance
+                                              .opponentCharacter,
+                                    loserCharacter:
+                                        game.winner == Player.teal
+                                        ? PlayerProfile
+                                              .instance
+                                              .opponentCharacter
+                                        : PlayerProfile
+                                              .instance
+                                              .selectedCharacter,
+                                  ),
                               ],
                             ),
                           );
@@ -798,6 +848,8 @@ class _GameScreenState extends State<GameScreen> {
             onPressed: () {
               final store = PlayerProfile.instance;
               store.setSound(!store.soundOn);
+              // Sync the background music with the sound toggle.
+              GameSounds.instance.setMusicEnabled(store.soundOn);
               setState(() {});
             },
             icon: Icon(
@@ -1239,9 +1291,24 @@ class _PointsChip extends StatelessWidget {
 
 /// Gentle repeating pulse (stars, gates, move hints): scale
 /// 0.9 → 1.1 forever, so the board feels alive without distracting.
+/// [enabled] turns the pulse off (the child is shown unscaled and the
+/// controller stops) without changing the widget tree, so toggling it
+/// never restarts a nested one-shot animation. [begin]/[end] let
+/// callers use a subtler pulse, e.g. the active player's pawn.
 class _Pulse extends StatefulWidget {
   final Widget child;
-  const _Pulse({required this.child});
+  final bool enabled;
+  final double begin;
+  final double end;
+  final Duration duration;
+
+  const _Pulse({
+    required this.child,
+    this.enabled = true,
+    this.begin = 0.88,
+    this.end = 1.12,
+    this.duration = const Duration(milliseconds: 900),
+  });
 
   @override
   State<_Pulse> createState() => _PulseState();
@@ -1249,14 +1316,39 @@ class _Pulse extends StatefulWidget {
 
 class _PulseState extends State<_Pulse>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
-  late final Animation<double> _scale = Tween<double>(
-    begin: 0.88,
-    end: 1.12,
-  ).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut));
+  late final AnimationController _c;
+  late Animation<double> _scale;
+
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController(vsync: this, duration: widget.duration);
+    _scale = Tween<double>(begin: widget.begin, end: widget.end).animate(
+      CurvedAnimation(parent: _c, curve: Curves.easeInOut),
+    );
+    if (widget.enabled) _c.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant _Pulse oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.begin != oldWidget.begin ||
+        widget.end != oldWidget.end ||
+        widget.duration != oldWidget.duration) {
+      _c.duration = widget.duration;
+      _scale = Tween<double>(begin: widget.begin, end: widget.end).animate(
+        CurvedAnimation(parent: _c, curve: Curves.easeInOut),
+      );
+    }
+    if (widget.enabled != oldWidget.enabled) {
+      if (widget.enabled) {
+        _c.repeat(reverse: true);
+      } else {
+        _c.stop();
+        _c.reset();
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -1266,7 +1358,176 @@ class _PulseState extends State<_Pulse>
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
     return ScaleTransition(scale: _scale, child: widget.child);
+  }
+}
+
+/// Walk / hop animation for a pawn landing on a new cell: a small
+/// vertical bounce (hop) plus squash-and-stretch, instead of a plain
+/// scale-in. Keyed by player + position (see [_BoardCell]), so the
+/// animation replays on every landing and never on a mere rebuild.
+class _PawnAnimator extends StatelessWidget {
+  final Widget child;
+
+  const _PawnAnimator({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOut,
+      builder: (context, t, child) {
+        // Hop: rises mid-animation, lands back at t = 1.
+        final hop = -10 * sin(pi * t);
+        // Squash-and-stretch: stretched mid-air (t ~ 0.25), squashed
+        // just before landing (t ~ 0.75), settled at t = 1. The base
+        // 0.6 → 1.0 grow-in from the old animation is kept.
+        final stretch = sin(2 * pi * t);
+        final scaleY = (0.6 + 0.4 * t) * (1 + 0.10 * stretch);
+        final scaleX = (0.6 + 0.4 * t) * (1 - 0.08 * stretch);
+        return Transform.translate(
+          offset: Offset(0, hop),
+          child: Transform.scale(
+            scaleX: scaleX,
+            scaleY: scaleY,
+            child: child,
+          ),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// Win / lose celebration shown on the board during the short pause
+/// before the result screen: the winner pawn scales up with a
+/// bouncing gold star burst and confetti-like dots, while the loser
+/// pawn shrinks and fades. Pure Flutter widgets, no new packages.
+class _CelebrationOverlay extends StatelessWidget {
+  final GameCharacter winnerCharacter;
+  final GameCharacter loserCharacter;
+
+  const _CelebrationOverlay({
+    required this.winnerCharacter,
+    required this.loserCharacter,
+  });
+
+  static const List<Color> _confettiColors = [
+    Color(0xFFFACC15),
+    Color(0xFFFFFFFF),
+    Color(0xFF22D3EE),
+    Color(0xFFF472B6),
+    Color(0xFFF59E0B),
+    Color(0xFF4ADE80),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // Confetti burst: 12 dots fly out from the centre and
+              // fade away over ~850ms.
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0.0, end: 1.0),
+                duration: const Duration(milliseconds: 850),
+                builder: (context, t, child) {
+                  return SizedBox(
+                    width: 260,
+                    height: 260,
+                    child: Stack(
+                      children: [
+                        for (var i = 0; i < 12; i++)
+                          Positioned(
+                            left: 130 + cos(i * pi / 6) * t * 115 - 5,
+                            top: 130 + sin(i * pi / 6) * t * 115 - 5,
+                            child: Opacity(
+                              opacity: (1 - t).clamp(0.0, 1.0),
+                              child: Container(
+                                width: 10,
+                                height: 10,
+                                decoration: BoxDecoration(
+                                  color: _confettiColors[
+                                      i % _confettiColors.length],
+                                  shape: i.isEven
+                                      ? BoxShape.circle
+                                      : BoxShape.rectangle,
+                                  borderRadius: i.isEven
+                                      ? null
+                                      : BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              // Winner pawn: scales up with a bounce, then keeps a
+              // gentle pulse under a big pulsing gold star.
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const _Pulse(
+                    child: Icon(
+                      Icons.star,
+                      color: Color(0xFFFACC15),
+                      size: 52,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0.5, end: 1.15),
+                    duration: const Duration(milliseconds: 500),
+                    curve: Curves.easeOutBack,
+                    builder: (context, scale, child) =>
+                        Transform.scale(scale: scale, child: child),
+                    child: _Pulse(
+                      begin: 0.97,
+                      end: 1.05,
+                      duration: const Duration(milliseconds: 800),
+                      child: CharacterAvatar(
+                        character: winnerCharacter,
+                        size: 84,
+                        ringWidth: 4,
+                        ringColor: const Color(0xFFFACC15),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              // Loser pawn: shrunk and faded in the bottom corner.
+              Positioned(
+                right: 14,
+                bottom: 14,
+                child: Opacity(
+                  opacity: 0.55,
+                  child: Transform.scale(
+                    scale: 0.7,
+                    child: CharacterAvatar(
+                      character: loserCharacter,
+                      size: 56,
+                      ringWidth: 2,
+                      ringColor: Colors.white38,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -1287,6 +1548,12 @@ class _BoardCell extends StatelessWidget {
   Widget build(BuildContext context) {
     final isTeal = game.teal == pos;
     final isGold = game.gold == pos;
+    // The pawn whose turn it is idles with a gentle pulse; the other
+    // pawn stays still. The game must still be running.
+    final isActiveTurn =
+        game.winner == null &&
+        ((isTeal && game.turn == Player.teal) ||
+            (isGold && game.turn == Player.gold));
     final hasStar = game.stars.contains(pos);
     final isGate = game.gates.contains(pos);
     // Grey stone goal rows top and bottom, green grass otherwise —
@@ -1393,27 +1660,34 @@ class _BoardCell extends StatelessWidget {
                       ),
                     ),
                   if (isTeal || isGold)
-                    // Hop animation: every time a pawn lands on a new
-                    // cell, it bounces in (scale 0.6 → 1.0) instead of
-                    // appearing instantly.
-                    TweenAnimationBuilder<double>(
-                      key: ValueKey(
-                        '${isTeal ? 'teal' : 'gold'}-${pos.r}-${pos.c}',
-                      ),
-                      tween: Tween(begin: 0.6, end: 1.0),
-                      duration: const Duration(milliseconds: 260),
-                      curve: Curves.easeOutBack,
-                      builder: (context, scale, child) =>
-                          Transform.scale(scale: scale, child: child),
-                      child: CharacterAvatar(
-                        character: isTeal
-                            ? PlayerProfile.instance.selectedCharacter
-                            : PlayerProfile.instance.opponentCharacter,
-                        size: 38,
-                        ringWidth: 3,
-                        ringColor: isTeal
-                            ? const Color(0xFFF59E0B)
-                            : const Color(0xFF7DD3FC),
+                    // Hop animation (see [_PawnAnimator]): every time
+                    // a pawn lands on a new cell it hops in with a
+                    // squash-and-stretch instead of appearing
+                    // instantly. The active player's pawn also idles
+                    // with a gentle pulse: the pulse wraps the hop
+                    // (and is only enabled on the active pawn), so
+                    // the two never fight over the same transform —
+                    // the hop is a one-shot on landing, the pulse is
+                    // a slow continuous scale.
+                    _Pulse(
+                      enabled: isActiveTurn,
+                      begin: 0.96,
+                      end: 1.04,
+                      duration: const Duration(milliseconds: 1100),
+                      child: _PawnAnimator(
+                        key: ValueKey(
+                          '${isTeal ? 'teal' : 'gold'}-${pos.r}-${pos.c}',
+                        ),
+                        child: CharacterAvatar(
+                          character: isTeal
+                              ? PlayerProfile.instance.selectedCharacter
+                              : PlayerProfile.instance.opponentCharacter,
+                          size: 38,
+                          ringWidth: 3,
+                          ringColor: isTeal
+                              ? const Color(0xFFF59E0B)
+                              : const Color(0xFF7DD3FC),
+                        ),
                       ),
                     ),
                 ],

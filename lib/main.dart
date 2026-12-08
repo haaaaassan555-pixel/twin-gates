@@ -1,7 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'achievements.dart';
+import 'challenges.dart';
+import 'game_sounds.dart';
 import 'home.dart';
+import 'leaderboard.dart';
 import 'profile_store.dart';
 
 Future<void> main() async {
@@ -10,6 +16,13 @@ Future<void> main() async {
   // Load the saved profile (coins, XP, characters, friends, settings)
   // before the first frame so every page shows the real numbers.
   await PlayerProfile.instance.load();
+  // Load the offline achievements / challenges / weekly-stats stores.
+  await AchievementsStore.instance.load();
+  await ChallengeStore.instance.load();
+  await WeeklyStatsStore.instance.load();
+  // Start the looping background music (respects the sound setting;
+  // never blocks startup if audio is unavailable).
+  unawaited(GameSounds.instance.startMusic());
   runApp(const TwinGatesApp());
 }
 

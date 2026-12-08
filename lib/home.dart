@@ -4,6 +4,7 @@ import 'characters.dart';
 import 'events_page.dart';
 import 'friends.dart';
 import 'mail_page.dart';
+import 'matchmaking_page.dart';
 import 'navigation.dart';
 import 'profile_page.dart';
 import 'profile_store.dart';
@@ -283,6 +284,22 @@ class HomeScreen extends StatelessWidget {
                         icon: '👥',
                         label: 'ضد الأصدقاء',
                         onTap: () => onGoToTab(3),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    // Phase 8 (online foundation): opens MatchmakingPage,
+                    // wired to FakeOnlineService only (no network yet).
+                    Expanded(
+                      child: _HomeButton(
+                        icon: '🌐',
+                        label: 'أونلاين',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const MatchmakingPage(),
+                            ),
+                          );
+                        },
                       ),
                     ),
                   ],

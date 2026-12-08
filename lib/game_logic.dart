@@ -99,6 +99,14 @@ class TwinGatesGame {
   Player? winner;
   String message;
 
+  /// Count of illegal actions submitted to [applyMove]/[applyWall]
+  /// (or [applyAction]) on this game instance. It only ever grows:
+  /// legal actions never touch it, and a finished game returning false
+  /// for a late action does not count. The counter is local audit data
+  /// only — the client must never be trusted to report it; the future
+  /// server keeps its own count per player (see docs/ANTI_CHEAT.md).
+  int cheatAttempts;
+
   TwinGatesGame({
     this.teal = const Pos(6, 3),
     this.gold = const Pos(0, 3),
@@ -112,6 +120,7 @@ class TwinGatesGame {
     this.goldScore = startScoreGold,
     this.winner,
     this.message = '',
+    this.cheatAttempts = 0,
   }) : walls = walls ?? <Wall>{centreWall},
        stars = stars ?? Set<Pos>.of(startStars),
        gates = gates ?? Set<Pos>.of(startGates);
@@ -129,6 +138,7 @@ class TwinGatesGame {
     goldScore: goldScore,
     winner: winner,
     message: message,
+    cheatAttempts: cheatAttempts,
   );
 
   Pos posOf(Player player) => player == Player.teal ? teal : gold;
@@ -276,9 +286,44 @@ class TwinGatesGame {
     return null;
   }
 
+  // ------------------------------------------------------------------
+  // Server-side validation hook (anti-cheat).
+  //
+  // These checks re-derive legality from the CURRENT state only
+  // (turn, legal moves, wallError with its BFS no-path rule) — they
+  // never trust anything the caller claims (no claimed score, coins,
+  // timer, or wall count). The future online server MUST call the
+  // same checks on its own authoritative copy of the game before
+  // applying any client-submitted action, and MUST reject the action
+  // when this returns false. See docs/ANTI_CHEAT.md and
+  // docs/ADMIN_SECURITY.md. The local [cheatAttempts] counter below
+  // is only an audit aid; the server keeps its own count.
+  // ------------------------------------------------------------------
+
+  /// True only when [action] is legal for [player] right now: it is
+  /// that player's turn, the game is not over, and the move is in
+  /// [legalMoves] or the wall passes [wallError] (including the BFS
+  /// rule that a wall must never close every path to a goal).
+  bool isLegalAction(GameAction action, Player player) {
+    if (winner != null) return false;
+    if (player != turn) return false;
+    if (action.moveTo != null) {
+      return legalMoves(player).contains(action.moveTo);
+    }
+    if (action.wall != null) {
+      return wallError(action.wall!, player) == null;
+    }
+    return false; // An action with neither a move nor a wall.
+  }
+
+  /// Same check as [isLegalAction]; the name the server calls.
+  bool validateAction(GameAction action, Player player) =>
+      isLegalAction(action, player);
+
   bool applyMove(Pos target) {
     if (winner != null) return false;
     if (!legalMoves().contains(target)) {
+      cheatAttempts++;
       message = 'اختر مربعاً مضيئاً بجانب الشخصية.';
       return false;
     }
@@ -334,6 +379,7 @@ class TwinGatesGame {
     if (winner != null) return false;
     final error = wallError(wall);
     if (error != null) {
+      cheatAttempts++;
       message = error;
       return false;
     }
