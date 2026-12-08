@@ -1,0 +1,82 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure.
+.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# iOS/Xcode related
+**/ios/**/*.mode1v3
+**/ios/**/*.mode2v3
+**/ios/**/*.moved-aside
+**/ios/**/*.pbxuser
+**/ios/**/*.perspectivev3
+**/ios/**/*sync/
+**/ios/**/.build/
+**/ios/**/.generated/
+**/ios/**/DerivedData/
+**/ios/**/Pods/
+**/ios/**/Podfile.lock
+**/ios/**/Runner/GeneratedPluginRegistrant.*
+**/ios/**/Runner.xcodeproj/xcuserdata/
+**/ios/**/Runner.xcworkspace/xcshareddata/
+**/ios/**/Runner.xcworkspace/xcuserdata/
+
+# macOS related
+**/macos/**/DerivedData/
+**/macos/**/Pods/
+
+# Windows related
+**/windows/**/Debug/
+**/windows/**/Release/
+**/windows/flutter/generated_plugin_registrant.*
+
+# Linux related
+**/linux/flutter/generated_plugin_registrant.*
+
+# Web related
+/lib/generated_plugin_registrant.dart
+
+# Exceptions to above rules.
+!/packages/flutter_tools/test/data/dart_plugin_registrant/
+!**/ios/**/default.mode1v3
+!**/ios/**/default.mode2v3
+!**/ios/**/default.pbxuser
+!**/ios/**/default.perspectivev3
+!/packages/flutter_tools/bin/macos_assemble.sh
