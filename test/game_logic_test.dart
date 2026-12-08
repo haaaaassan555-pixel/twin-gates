@@ -115,6 +115,20 @@ void main() {
       expect(action?.moveTo, const Pos(0, 3));
     });
 
+    test('medium AI blocks the opponent with a wall instead of losing next turn', () {
+      final game = TwinGatesGame(
+        teal: const Pos(1, 3),
+        gold: const Pos(4, 3),
+        turn: Player.gold,
+      );
+      final action = game.chooseAiAction(difficulty: 1, random: Random(1));
+      expect(action, isNotNull);
+      expect(action!.wall, isNotNull, reason: 'medium AI should block, not move');
+      final trial = game.clone();
+      expect(trial.applyAction(action), isTrue);
+      expect(trial.distanceToGoal(Player.teal), 2);
+    });
+
     test('hard AI blocks the opponent with a wall instead of losing next turn', () {
       // Teal is one step from winning; gold must block the (0,3)
       // crossing with a wall or it loses on the next move. Moving
