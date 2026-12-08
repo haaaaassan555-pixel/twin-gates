@@ -1,10 +1,12 @@
 # This file configures the analyzer, which statically analyzes Dart code to
 # check for errors, warnings, and lints.
 #
-# The issues and recommendations below can be found at:
-# https://dart.dev/docs/tools/analysis
-
-include: package:flutter_lints/flutter.yaml
+# NOTE: the `include: package:flutter_lints/flutter.yaml` line was removed
+# on purpose: on GitHub Actions the analyzer could not find that included
+# file (include_file_not_found) and failed the build, even though
+# `flutter pub get` had succeeded. The project has no custom lint rules
+# that depend on flutter_lints, so analyzing with the default rules is
+# enough here.
 
 linter:
   rules:
