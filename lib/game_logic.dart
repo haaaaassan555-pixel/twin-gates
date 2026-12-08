@@ -388,7 +388,16 @@ class TwinGatesGame {
     final myDistance = distanceToGoal(player) ?? 99;
     final oppDistance = distanceToGoal(player.opponent) ?? 99;
     var score = (oppDistance - myDistance) * 10.0;
-    score += (wallsOf(player) - wallsOf(player.opponent)) * 0.6;
+    // Threat awareness: an opponent one step from winning is an
+    // emergency, and being one step from winning yourself is valuable.
+    // This makes the AI block instead of walking into a loss.
+    if (oppDistance == 1) score -= 60.0;
+    if (myDistance == 1) score += 25.0;
+    if (oppDistance == 2) score -= 15.0;
+    // Walls are worth more when the opponent is close: a wall that
+    // buys a turn matters most in the endgame.
+    final wallWeight = oppDistance <= 2 ? 1.5 : 0.6;
+    score += (wallsOf(player) - wallsOf(player.opponent)) * wallWeight;
     // Prefer advancing toward the goal and collecting stars.
     final me = posOf(player);
     score += player == Player.teal ? (6 - me.r) * 0.4 : me.r * 0.4;
@@ -415,6 +424,69 @@ class TwinGatesGame {
     final myAfter = trial.distanceToGoal(me) ?? 99;
     final oppAfter = trial.distanceToGoal(me.opponent) ?? 99;
     return (oppAfter - oppBefore) * 10.0 - (myAfter - myBefore) * 10.0;
+  }
+
+  /// Best reply score for [player] considering only moves (fast).
+  /// Used inside the hard AI's 2-ply search.
+  double _bestMoveReplyScore(TwinGatesGame state, Player player) {
+    var best = -double.infinity;
+    for (final move in state.legalMoves()) {
+      final after = state.clone();
+      after.applyMove(move);
+      final s = after._scoreFor(player);
+      if (s > best) best = s;
+    }
+    return best.isFinite ? best : 0.0;
+  }
+
+  /// Candidate actions for the hard AI: every move, plus only the
+  /// walls that actually hurt the opponent (top 10 by wall value).
+  /// Searching all ~70 walls at depth 2 would be far too slow on a
+  /// phone; pruning to useful walls keeps the search under ~100ms.
+  List<GameAction> _hardCandidates(List<GameAction> actions, Player me) {
+    final moves = actions.where((a) => a.moveTo != null).toList();
+    final walls = actions.where((a) => a.wall != null).toList();
+    walls.sort((a, b) =>
+        _wallValue(b.wall!, me).compareTo(_wallValue(a.wall!, me)));
+    final usefulWalls = walls
+        .where((a) => _wallValue(a.wall!, me) > 0)
+        .take(10)
+        .toList();
+    return [...moves, ...usefulWalls];
+  }
+
+  /// Hard AI: 2-ply minimax over pruned candidates.
+  /// Score = my position after my action
+  ///         - 0.85 * opponent's best reply
+  ///         + 0.50 * my best follow-up move.
+  /// This sees traps the old 1-ply search missed: e.g. a wall that
+  /// looks good now but lets the opponent win next turn is rejected.
+  GameAction _bestMinimax(List<GameAction> actions, Player me) {
+    final candidates = _hardCandidates(actions, me);
+    GameAction? best;
+    var bestScore = -double.infinity;
+    for (final action in candidates) {
+      final trial = clone();
+      if (!trial.applyAction(action)) continue;
+      var score = trial._scoreFor(me);
+      if (action.wall != null) score += _wallValue(action.wall!, me) * 0.5;
+      if (trial.winner == null) {
+        final oppReply = _bestMoveReplyScore(trial, me.opponent);
+        score -= oppReply * 0.85;
+        // My best follow-up after the opponent's reply (approx:
+        // evaluate from the trial position, opponent to move).
+        // Only computed when the opponent cannot win immediately.
+        if (oppReply < 9000) {
+          final myReply = _bestMoveReplyScore(trial, me);
+          score += myReply * 0.15;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = action;
+      }
+    }
+    return best ?? actions.first;
   }
 
   /// Picks the best scored action for [me].
@@ -476,9 +548,9 @@ class TwinGatesGame {
   /// sometimes even misses an immediate win — a real beginner.
   /// difficulty 1 (medium): follows its shortest path, places a wall
   /// only when it clearly helps, with a little randomness.
-  /// difficulty 2 (hard): full evaluation — shortest path, strategic
-  /// walls that delay the opponent, and a 1-ply lookahead at the
-  /// opponent's best reply. No randomness.
+  /// difficulty 2 (hard): 2-ply minimax over pruned candidates —
+  /// every move + the 10 most useful walls — with threat-aware
+  /// scoring (opponent 1 step from winning = emergency). No randomness.
   GameAction? chooseAiAction({int difficulty = 1, Random? random}) {
     final rng = random ?? Random();
     final actions = allLegalActions();
@@ -518,6 +590,22 @@ class TwinGatesGame {
     }
 
     if (difficulty == 1) {
+      // Medium: if the opponent is one step from winning, block with
+      // the best wall instead of wandering — the old version only
+      // learned this from the score, and often moved instead.
+      if ((distanceToGoal(me.opponent) ?? 99) == 1) {
+        GameAction? bestWall;
+        var bestValue = 0.0;
+        for (final a in actions) {
+          if (a.wall == null) continue;
+          final v = _wallValue(a.wall!, me);
+          if (v > bestValue) {
+            bestValue = v;
+            bestWall = a;
+          }
+        }
+        if (bestWall != null) return bestWall;
+      }
       return _bestScored(
         actions,
         me,
@@ -528,14 +616,7 @@ class TwinGatesGame {
       );
     }
 
-    return _bestScored(
-      actions,
-      me,
-      rng,
-      noise: 0.0,
-      wallPenalty: 0.0,
-      lookahead: true,
-      wallBonus: true,
-    );
+    // Hard: 2-ply minimax over pruned candidates (see _bestMinimax).
+    return _bestMinimax(actions, me);
   }
 }

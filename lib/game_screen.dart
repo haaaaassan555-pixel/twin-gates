@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'characters.dart';
 import 'game_logic.dart';
+import 'game_sounds.dart';
 import 'profile_store.dart';
 import 'result_screen.dart';
 
@@ -82,6 +83,12 @@ class _GameScreenState extends State<GameScreen> {
     if (game.winner == null || _resultShown) return;
     _resultShown = true;
     _turnTimer?.cancel();
+    // Win / lose fanfare.
+    if (game.winner == Player.teal) {
+      GameSounds.instance.win();
+    } else {
+      GameSounds.instance.lose();
+    }
     final won = game.winner == Player.teal;
     final reward = PlayerProfile.instance.recordGame(
       won: won,
@@ -158,10 +165,23 @@ class _GameScreenState extends State<GameScreen> {
     aiTimer = Timer(const Duration(milliseconds: 650), () {
       if (!mounted) return;
       final action = game.chooseAiAction(difficulty: widget.difficulty);
+      final starsBefore = game.stars.length;
+      final gatesBefore = game.gates.length;
       setState(() {
         if (action != null) game.applyAction(action);
         aiThinking = false;
       });
+      if (action != null) {
+        if (game.stars.length < starsBefore) {
+          GameSounds.instance.star();
+        } else if (game.gates.length < gatesBefore) {
+          GameSounds.instance.gate();
+        } else if (action.wall != null) {
+          GameSounds.instance.wall();
+        } else {
+          GameSounds.instance.move();
+        }
+      }
       _restartTurnTimer();
       _buzz();
       _maybeShowResult();
@@ -225,10 +245,16 @@ class _GameScreenState extends State<GameScreen> {
           game.message = error;
         }
       });
+      if (error == null) {
+        GameSounds.instance.tap();
+      } else {
+        GameSounds.instance.invalid();
+      }
       _buzz();
       return;
     }
     final starsBefore = game.stars.length;
+    final gatesBefore = game.gates.length;
     final wasTeal = game.turn == Player.teal;
     var success = false;
     setState(() {
@@ -240,10 +266,18 @@ class _GameScreenState extends State<GameScreen> {
         _starsCollected++;
         PlayerProfile.instance.addCoins(PlayerProfile.starCoins);
       }
+      if (game.stars.length < starsBefore) {
+        GameSounds.instance.star();
+      } else if (game.gates.length < gatesBefore) {
+        GameSounds.instance.gate();
+      } else {
+        GameSounds.instance.move();
+      }
       _buzz();
       _afterHumanAction();
       _maybeShowResult();
     } else {
+      GameSounds.instance.invalid();
       _buzzHeavy();
     }
   }
@@ -257,9 +291,11 @@ class _GameScreenState extends State<GameScreen> {
       pendingWall = null;
     });
     if (success) {
+      GameSounds.instance.wall();
       _buzz();
       _afterHumanAction();
     } else {
+      GameSounds.instance.invalid();
       _buzzHeavy();
     }
   }
@@ -388,6 +424,8 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   /// A wall-shaped bar on the board at the wall's exact position.
+  /// New walls grow in with a quick scale animation so placement
+  /// feels physical instead of appearing instantly.
   Widget _wallBar(Wall wall, double cell, Decoration decoration) {
     final g = _wallGeometry(wall, cell);
     return Positioned(
@@ -395,7 +433,22 @@ class _GameScreenState extends State<GameScreen> {
       top: g.top,
       width: g.width,
       height: g.height,
-      child: IgnorePointer(child: DecoratedBox(decoration: decoration)),
+      child: IgnorePointer(
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey(wall),
+          tween: Tween(begin: 0.2, end: 1.0),
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutBack,
+          builder: (context, scale, child) => Transform.scale(
+            scale: scale,
+            alignment: wall.horizontal
+                ? Alignment.centerLeft
+                : Alignment.topCenter,
+            child: child,
+          ),
+          child: DecoratedBox(decoration: decoration),
+        ),
+      ),
     );
   }
 
@@ -1184,6 +1237,39 @@ class _PointsChip extends StatelessWidget {
   }
 }
 
+/// Gentle repeating pulse (stars, gates, move hints): scale
+/// 0.9 → 1.1 forever, so the board feels alive without distracting.
+class _Pulse extends StatefulWidget {
+  final Widget child;
+  const _Pulse({required this.child});
+
+  @override
+  State<_Pulse> createState() => _PulseState();
+}
+
+class _PulseState extends State<_Pulse>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat(reverse: true);
+  late final Animation<double> _scale = Tween<double>(
+    begin: 0.88,
+    end: 1.12,
+  ).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut));
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScaleTransition(scale: _scale, child: widget.child);
+  }
+}
+
 class _BoardCell extends StatelessWidget {
   final Pos pos;
   final TwinGatesGame game;
@@ -1246,68 +1332,89 @@ class _BoardCell extends StatelessWidget {
                 alignment: Alignment.center,
                 children: [
                   if (hasStar)
-                    const Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Icon(
-                          Icons.star,
-                          color: Color(0x66FACC15),
-                          size: 38,
-                        ),
-                        Icon(
-                          Icons.star,
-                          color: Color(0xFFFACC15),
-                          size: 28,
-                        ),
-                      ],
-                    ),
-                  if (isGate)
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color(0xFF0F172A),
-                        border: Border.all(
-                          color: const Color(0xFF22D3EE),
-                          width: 3,
-                        ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x9922D3EE),
-                            blurRadius: 10,
+                    const _Pulse(
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Icon(
+                            Icons.star,
+                            color: Color(0x66FACC15),
+                            size: 38,
+                          ),
+                          Icon(
+                            Icons.star,
+                            color: Color(0xFFFACC15),
+                            size: 28,
                           ),
                         ],
                       ),
-                      alignment: Alignment.center,
+                    ),
+                  if (isGate)
+                    _Pulse(
                       child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFE0FAFF),
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
                           shape: BoxShape.circle,
+                          color: const Color(0xFF0F172A),
+                          border: Border.all(
+                            color: const Color(0xFF22D3EE),
+                            width: 3,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x9922D3EE),
+                              blurRadius: 10,
+                            ),
+                          ],
+                        ),
+                        alignment: Alignment.center,
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFE0FAFF),
+                            shape: BoxShape.circle,
+                          ),
                         ),
                       ),
                     ),
                   if (highlighted && !isTeal && !isGold)
-                    Container(
-                      width: 12,
-                      height: 12,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFFDE68A),
-                        shape: BoxShape.circle,
+                    const _Pulse(
+                      child: SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Color(0xFFFDE68A),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
                       ),
                     ),
                   if (isTeal || isGold)
-                    CharacterAvatar(
-                      character: isTeal
-                          ? PlayerProfile.instance.selectedCharacter
-                          : PlayerProfile.instance.opponentCharacter,
-                      size: 38,
-                      ringWidth: 3,
-                      ringColor: isTeal
-                          ? const Color(0xFFF59E0B)
-                          : const Color(0xFF7DD3FC),
+                    // Hop animation: every time a pawn lands on a new
+                    // cell, it bounces in (scale 0.6 → 1.0) instead of
+                    // appearing instantly.
+                    TweenAnimationBuilder<double>(
+                      key: ValueKey(
+                        '${isTeal ? 'teal' : 'gold'}-${pos.r}-${pos.c}',
+                      ),
+                      tween: Tween(begin: 0.6, end: 1.0),
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutBack,
+                      builder: (context, scale, child) =>
+                          Transform.scale(scale: scale, child: child),
+                      child: CharacterAvatar(
+                        character: isTeal
+                            ? PlayerProfile.instance.selectedCharacter
+                            : PlayerProfile.instance.opponentCharacter,
+                        size: 38,
+                        ringWidth: 3,
+                        ringColor: isTeal
+                            ? const Color(0xFFF59E0B)
+                            : const Color(0xFF7DD3FC),
+                      ),
                     ),
                 ],
               ),
