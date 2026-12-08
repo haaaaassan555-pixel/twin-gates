@@ -73,6 +73,15 @@ app.*.map.json
 # Web related
 /lib/generated_plugin_registrant.dart
 
+# Secrets — never commit (professional repo hygiene)
+*.keystore
+*.jks
+key.properties
+**/key.properties
+**/google-services.json
+**/GoogleService-Info.plist
+.env
+
 # Exceptions to above rules.
 !/packages/flutter_tools/test/data/dart_plugin_registrant/
 !**/ios/**/default.mode1v3
