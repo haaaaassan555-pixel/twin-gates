@@ -229,6 +229,12 @@ class _GameScreenState extends State<GameScreen> {
   TwinGatesGame game = TwinGatesGame();
   bool wallMode = false;
   bool horizontal = true;
+  // Wall chosen by tapping a cell in wall mode, shown as a ghost
+  // preview until the player confirms it. Nothing is placed on tap.
+  Wall? pendingWall;
+  // Wall the player just tapped that is illegal here: shown in red
+  // exactly at that spot, with the reason in the wall-mode bar.
+  Wall? rejectedWall;
   bool aiThinking = false;
   bool soundOn = true;
   Timer? aiTimer;
@@ -274,6 +280,8 @@ class _GameScreenState extends State<GameScreen> {
       setState(() {
         game.passTurn();
         wallMode = false;
+        pendingWall = null;
+        rejectedWall = null;
       });
       _restartTurnTimer();
       HapticFeedback.heavyImpact();
@@ -304,6 +312,8 @@ class _GameScreenState extends State<GameScreen> {
       game = TwinGatesGame();
       wallMode = false;
       horizontal = true;
+      pendingWall = null;
+      rejectedWall = null;
       aiThinking = false;
       _chatMessages.clear();
     });
@@ -311,18 +321,52 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _afterHumanAction() {
-    setState(() => wallMode = false);
+    setState(() {
+      wallMode = false;
+      pendingWall = null;
+      rejectedWall = null;
+    });
     _restartTurnTimer();
     _scheduleAi();
   }
 
+  /// In wall mode, tapping a cell selects the wall anchored at that
+  /// cell and shows a live preview exactly where it will land:
+  /// green when the spot is legal, red with the reason when it is
+  /// not. Tapping the same highlighted slot a second time confirms
+  /// and places the wall. Nothing is placed on the first tap.
   void _tapCell(Pos pos) {
     if (!humanTurn || aiThinking || game.winner != null) return;
+    if (wallMode) {
+      final candidate = Wall(pos.r, pos.c, horizontal);
+      // Second tap on the same highlighted slot = confirm.
+      if (pendingWall == candidate) {
+        _confirmWall();
+        return;
+      }
+      final error = game.wallError(candidate);
+      // A wall anchored in the last row / column would be drawn
+      // outside the board, so for those taps show only the reason.
+      final inRange =
+          pos.r <= TwinGatesGame.size - 2 &&
+          pos.c <= TwinGatesGame.size - 2;
+      setState(() {
+        if (error == null) {
+          pendingWall = candidate;
+          rejectedWall = null;
+          game.message = '';
+        } else {
+          pendingWall = null;
+          rejectedWall = inRange ? candidate : null;
+          game.message = error;
+        }
+      });
+      HapticFeedback.selectionClick();
+      return;
+    }
     var success = false;
     setState(() {
-      success = wallMode
-          ? game.applyWall(Wall(pos.r, pos.c, horizontal))
-          : game.applyMove(pos);
+      success = game.applyMove(pos);
     });
     if (success) {
       HapticFeedback.selectionClick();
@@ -330,6 +374,42 @@ class _GameScreenState extends State<GameScreen> {
     } else {
       HapticFeedback.heavyImpact();
     }
+  }
+
+  void _confirmWall() {
+    final wall = pendingWall;
+    if (wall == null) return;
+    var success = false;
+    setState(() {
+      success = game.applyWall(wall);
+      pendingWall = null;
+    });
+    if (success) {
+      HapticFeedback.selectionClick();
+      _afterHumanAction();
+    } else {
+      HapticFeedback.heavyImpact();
+    }
+  }
+
+  void _cancelWall() {
+    setState(() {
+      pendingWall = null;
+      rejectedWall = null;
+    });
+  }
+
+  /// Switches the wall orientation. Keeps the last used orientation
+  /// as the default next time wall mode opens, and clears any
+  /// preview made for the other direction.
+  void _setOrientation(bool value) {
+    if (horizontal == value) return;
+    setState(() {
+      horizontal = value;
+      pendingWall = null;
+      rejectedWall = null;
+      game.message = '';
+    });
   }
 
   void _sendChat(String text, Player sender) {
@@ -379,8 +459,72 @@ class _GameScreenState extends State<GameScreen> {
   String _hintText() {
     if (game.winner != null) return 'انتهت اللعبة';
     if (aiThinking) return 'الذئب يفكّر…';
-    if (wallMode) return 'اضغط مربعاً لبدء الحاجز الخشبي';
+    if (pendingWall != null) {
+      return 'الحاجز جاهز — اضغط ✓ تأكيد أو اضغط نفس المكان مرة أخرى';
+    }
+    if (wallMode) {
+      return horizontal
+          ? 'وضع الحاجز الأفقي: اضغط على علامة ذهبية'
+          : 'وضع الحاجز العمودي: اضغط على علامة ذهبية';
+    }
     return 'المس مربع مضيء للتحرك';
+  }
+
+  /// All walls of the current orientation that the current player can
+  /// legally place right now. Used for the gold slot markers on the
+  /// grooves and for the anchor-cell highlights, so the player sees
+  /// every legal spot before tapping.
+  Set<Wall> _legalWalls() {
+    if (!wallMode || game.winner != null) return const <Wall>{};
+    final walls = <Wall>{};
+    for (var r = 0; r < TwinGatesGame.size - 1; r++) {
+      for (var c = 0; c < TwinGatesGame.size - 1; c++) {
+        final wall = Wall(r, c, horizontal);
+        if (game.wallError(wall) == null) walls.add(wall);
+      }
+    }
+    return walls;
+  }
+
+  /// Pixel rectangle of a wall on the board, in the Stack's
+  /// coordinates. Used identically for placed walls, gold slot
+  /// markers and the green/red preview, so a wall always lands
+  /// exactly where the player saw it — no off-by-one between the
+  /// tapped groove and the drawn wall. (Checked against
+  /// [TwinGatesGame.blocked]: a horizontal wall (r, c) sits on the
+  /// groove below row r spanning columns c..c+1; a vertical wall
+  /// (r, c) sits on the groove right of column c spanning rows
+  /// r..r+1. The drawing below matches that exactly.)
+  ({double left, double top, double width, double height}) _wallGeometry(
+    Wall wall,
+    double cell,
+  ) {
+    if (wall.horizontal) {
+      return (
+        left: wall.c * cell + 3,
+        top: (wall.r + 1) * cell - 4,
+        width: cell * 2 - 6,
+        height: 8,
+      );
+    }
+    return (
+      left: (wall.c + 1) * cell - 4,
+      top: wall.r * cell + 3,
+      width: 8,
+      height: cell * 2 - 6,
+    );
+  }
+
+  /// A wall-shaped bar on the board at the wall's exact position.
+  Widget _wallBar(Wall wall, double cell, Decoration decoration) {
+    final g = _wallGeometry(wall, cell);
+    return Positioned(
+      left: g.left,
+      top: g.top,
+      width: g.width,
+      height: g.height,
+      child: IgnorePointer(child: DecoratedBox(decoration: decoration)),
+    );
   }
 
   @override
@@ -388,6 +532,8 @@ class _GameScreenState extends State<GameScreen> {
     final legal = wallMode || game.winner != null
         ? const <Pos>[]
         : game.legalMoves();
+    final legalWalls = _legalWalls();
+    final wallAnchors = legalWalls.map((w) => Pos(w.r, w.c)).toSet();
 
     return Scaffold(
       backgroundColor: const Color(0xFF0B1F14),
@@ -424,8 +570,14 @@ class _GameScreenState extends State<GameScreen> {
                       textDirection: TextDirection.ltr,
                       child: LayoutBuilder(
                         builder: (context, constraints) {
+                          // The container has 4px padding on each side,
+                          // so the board area inside it is maxWidth - 8.
+                          // Using maxWidth directly shifted every wall
+                          // a little to the right / down, so walls did
+                          // not sit on the grooves between squares.
                           final cell =
-                              constraints.maxWidth / TwinGatesGame.size;
+                              (constraints.maxWidth - 8) /
+                              TwinGatesGame.size;
                           return Container(
                             decoration: BoxDecoration(
                               color: const Color(0xFF5E3A17),
@@ -458,43 +610,90 @@ class _GameScreenState extends State<GameScreen> {
                                     return _BoardCell(
                                       pos: pos,
                                       game: game,
-                                      highlighted: legal.contains(pos),
+                                      highlighted: legal.contains(pos) ||
+                                          wallAnchors.contains(pos),
                                       onTap: () => _tapCell(pos),
                                     );
                                   },
                                 ),
                                 for (final wall in game.walls)
-                                  Positioned(
-                                    left: wall.horizontal
-                                        ? wall.c * cell + 3
-                                        : (wall.c + 1) * cell - 4,
-                                    top: wall.horizontal
-                                        ? (wall.r + 1) * cell - 4
-                                        : wall.r * cell + 3,
-                                    width: wall.horizontal
-                                        ? cell * 2 - 6
-                                        : 8,
-                                    height: wall.horizontal
-                                        ? 8
-                                        : cell * 2 - 6,
-                                    child: IgnorePointer(
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF8B5A2B),
-                                          borderRadius: BorderRadius.circular(
-                                            99,
-                                          ),
-                                          border: Border.all(
-                                            color: const Color(0xFF5E3A17),
-                                          ),
-                                          boxShadow: const [
-                                            BoxShadow(
-                                              color: Colors.black45,
-                                              blurRadius: 4,
-                                              offset: Offset(0, 2),
-                                            ),
-                                          ],
+                                  _wallBar(
+                                    wall,
+                                    cell,
+                                    BoxDecoration(
+                                      color: const Color(0xFF8B5A2B),
+                                      borderRadius: BorderRadius.circular(99),
+                                      border: Border.all(
+                                        color: const Color(0xFF5E3A17),
+                                      ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Colors.black45,
+                                          blurRadius: 4,
+                                          offset: Offset(0, 2),
                                         ),
+                                      ],
+                                    ),
+                                  ),
+                                // Gold slot markers: every groove where
+                                // a wall of the current orientation can
+                                // legally go, shown while choosing a
+                                // wall, so the player sees exactly
+                                // where a barrier can be placed.
+                                if (wallMode)
+                                  for (final wall in legalWalls)
+                                    _wallBar(
+                                      wall,
+                                      cell,
+                                      BoxDecoration(
+                                        color: const Color(
+                                          0xFFF59E0B,
+                                        ).withValues(alpha: 0.55),
+                                        borderRadius: BorderRadius.circular(
+                                          99,
+                                        ),
+                                        border: Border.all(
+                                          color: const Color(0xFFFDE68A),
+                                          width: 1.5,
+                                        ),
+                                        boxShadow: const [
+                                          BoxShadow(
+                                            color: Color(0x99F59E0B),
+                                            blurRadius: 8,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                // Live preview exactly where the wall
+                                // will land: green when the spot is
+                                // legal, red with the reason when not.
+                                if (pendingWall != null)
+                                  _wallBar(
+                                    pendingWall!,
+                                    cell,
+                                    BoxDecoration(
+                                      color: const Color(
+                                        0xFF22C55E,
+                                      ).withValues(alpha: 0.9),
+                                      borderRadius: BorderRadius.circular(99),
+                                      border: Border.all(
+                                        color: Colors.white,
+                                        width: 2,
+                                      ),
+                                    ),
+                                  ),
+                                if (rejectedWall != null)
+                                  _wallBar(
+                                    rejectedWall!,
+                                    cell,
+                                    BoxDecoration(
+                                      color: const Color(
+                                        0xFFEF4444,
+                                      ).withValues(alpha: 0.85),
+                                      borderRadius: BorderRadius.circular(99),
+                                      border: Border.all(
+                                        color: Colors.white,
+                                        width: 2,
                                       ),
                                     ),
                                   ),
@@ -507,6 +706,74 @@ class _GameScreenState extends State<GameScreen> {
                   ),
                 ),
               ),
+              // Wall-mode bar, directly under the board: a small
+              // أفقي / عمودي toggle next to big confirm / cancel
+              // buttons. The confirm button appears once a wall is
+              // previewed; before that the bar shows where to tap.
+              if (wallMode) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    _OrientationToggle(
+                      horizontal: horizontal,
+                      onChanged: _setOrientation,
+                    ),
+                    const SizedBox(width: 8),
+                    if (pendingWall != null) ...[
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _confirmWall,
+                          icon: const Icon(Icons.check),
+                          label: const Text(
+                            '✓ تأكيد الحاجز',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF16A34A),
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        onPressed: _cancelWall,
+                        icon: const Icon(Icons.close),
+                        label: const Text(
+                          '✕ إلغاء',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF991B1B),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 14,
+                            horizontal: 14,
+                          ),
+                        ),
+                      ),
+                    ] else
+                      Expanded(
+                        child: Text(
+                          rejectedWall != null
+                              ? game.message
+                              : 'اضغط على علامة ذهبية لوضع الحاجز',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: rejectedWall != null
+                                ? const Color(0xFFFCA5A5)
+                                : Colors.white,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 10),
               Center(
                 child: Container(
@@ -528,24 +795,6 @@ class _GameScreenState extends State<GameScreen> {
                   ),
                 ),
               ),
-              if (wallMode) ...[
-                const SizedBox(height: 8),
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment<bool>(
-                      value: true,
-                      label: Text('حاجز أفقي'),
-                    ),
-                    ButtonSegment<bool>(
-                      value: false,
-                      label: Text('حاجز عمودي'),
-                    ),
-                  ],
-                  selected: {horizontal},
-                  onSelectionChanged: (selection) =>
-                      setState(() => horizontal = selection.first),
-                ),
-              ],
               const SizedBox(height: 10),
               Row(
                 children: [
@@ -563,7 +812,10 @@ class _GameScreenState extends State<GameScreen> {
                   _PointsChip(icon: '🌀', label: '+5 للبوابة'),
                 ],
               ),
-              if (game.message.isNotEmpty)
+              // In wall mode the reason is already shown in the
+              // wall-mode bar right under the board, so it is not
+              // repeated here.
+              if (game.message.isNotEmpty && !wallMode)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
@@ -666,10 +918,30 @@ class _GameScreenState extends State<GameScreen> {
 
   Widget _buildWallButton() {
     final count = game.wallsOf(game.turn);
-    final enabled =
-        humanTurn && !aiThinking && game.winner == null && count > 0;
+    final canInteract = humanTurn && !aiThinking && game.winner == null;
     return FilledButton(
-      onPressed: enabled ? () => setState(() => wallMode = !wallMode) : null,
+      onPressed: canInteract
+          ? () {
+              if (count <= 0) {
+                // No walls left: say so instead of silently doing
+                // nothing (the button stays tappable on purpose).
+                setState(() => game.message = 'ما بقاوش عندك حواجز');
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('ما بقاوش عندك حواجز — حرّك الشخصية'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+                HapticFeedback.heavyImpact();
+                return;
+              }
+              setState(() {
+                wallMode = !wallMode;
+                pendingWall = null;
+                rejectedWall = null;
+              });
+            }
+          : null,
       style: FilledButton.styleFrom(
         backgroundColor: wallMode
             ? const Color(0xFFF59E0B)
@@ -700,7 +972,9 @@ class _GameScreenState extends State<GameScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
             decoration: BoxDecoration(
-              color: Colors.black45,
+              color: count == 0
+                  ? const Color(0xFF991B1B)
+                  : Colors.black45,
               borderRadius: BorderRadius.circular(99),
             ),
             child: Text(
@@ -725,16 +999,122 @@ class _GameScreenState extends State<GameScreen> {
           side: const BorderSide(color: Colors.white24),
         ),
       ),
-      child: const Row(
-        mainAxisAlignment: MainAxisAlignment.center,
+      // No icon here: the chat-bubble icon rendered as a faint empty
+      // green square on this dark button, which looked like a stray
+      // meaningless box next to the label.
+      child: const Text(
+        'دردشة 😊',
+        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+      ),
+    );
+  }
+}
+
+/// Compact أفقي / عمودي toggle shown next to the confirm bar while
+/// choosing a wall. The selected side is highlighted gold; the
+/// choice is kept as the default next time wall mode opens.
+class _OrientationToggle extends StatelessWidget {
+  final bool horizontal;
+  final void Function(bool value) onChanged;
+
+  const _OrientationToggle({
+    required this.horizontal,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF1C2B22),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.chat_bubble_outline, size: 20),
-          SizedBox(width: 8),
-          Text(
-            'دردشة 😊',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+          _toggleChip(
+            label: 'أفقي',
+            selected: horizontal,
+            onTap: () => onChanged(true),
+          ),
+          _toggleChip(
+            label: 'عمودي',
+            selected: !horizontal,
+            onTap: () => onChanged(false),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _toggleChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFFF59E0B) : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w900,
+            color: selected ? Colors.black : Colors.white,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Realistic character portraits (bundled assets), replacing the
+/// 🦊/🐺 emoji in the player cards and on the board.
+String _portraitAsset(Player player) => player == Player.teal
+    ? 'assets/images/fox.png'
+    : 'assets/images/wolf.png';
+
+/// Circular character portrait with a glowing ring, used in the
+/// player cards and on the board cell where the pawn stands.
+class _CharacterPortrait extends StatelessWidget {
+  final Player player;
+  final double size;
+  final double ringWidth;
+
+  const _CharacterPortrait({
+    required this.player,
+    required this.size,
+    this.ringWidth = 2,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ringColor = player == Player.teal
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFF7DD3FC);
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: const Color(0xFF0B1F14),
+        border: Border.all(color: ringColor, width: ringWidth),
+        boxShadow: [
+          BoxShadow(
+            color: ringColor.withValues(alpha: 0.55),
+            blurRadius: 10,
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: Image.asset(_portraitAsset(player), fit: BoxFit.cover),
       ),
     );
   }
@@ -853,25 +1233,7 @@ class _PlayerCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFF0B1F14),
-                  border: Border.all(
-                    color: player == Player.teal
-                        ? const Color(0xFFF59E0B)
-                        : const Color(0xFF7DD3FC),
-                    width: 2,
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  player.emoji,
-                  style: const TextStyle(fontSize: 24),
-                ),
-              ),
+              _CharacterPortrait(player: player, size: 40),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(
@@ -917,6 +1279,26 @@ class _PlayerCard extends StatelessWidget {
                 const _FenceGlyph(small: true),
             ],
           ),
+          // Glowing gold bar under the current player's card.
+          if (isTurn) ...[
+            const SizedBox(height: 8),
+            Center(
+              child: Container(
+                width: 56,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF59E0B),
+                  borderRadius: BorderRadius.circular(99),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0xCCF59E0B),
+                      blurRadius: 8,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -969,105 +1351,109 @@ class _BoardCell extends StatelessWidget {
     final isGold = game.gold == pos;
     final hasStar = game.stars.contains(pos);
     final isGate = game.gates.contains(pos);
-    // Grey stone rows top and bottom (goal rows), green grass otherwise.
+    // Grey stone goal rows top and bottom, green grass otherwise —
+    // each tile has a rich diagonal gradient, like the reference
+    // design, instead of a flat colour.
     final isStoneRow = pos.r == 0 || pos.r == 6;
-    final baseColor = isStoneRow
+    final gradientColors = isStoneRow
         ? ((pos.r + pos.c).isEven
-              ? const Color(0xFF878D96)
-              : const Color(0xFF6E737C))
+              ? const [Color(0xFF9AA1AB), Color(0xFF6E737C)]
+              : const [Color(0xFF82888F), Color(0xFF5B6068)])
         : ((pos.r + pos.c).isEven
-              ? const Color(0xFF5C9140)
-              : const Color(0xFF4A7A34));
+              ? const [Color(0xFF6FA855), Color(0xFF4A7A34)]
+              : const [Color(0xFF5D9244), Color(0xFF3E6B2C)]);
 
     return Padding(
       padding: const EdgeInsets.all(2),
       child: Material(
-        color: baseColor,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onTap,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: highlighted
-                    ? const Color(0xFFFDE68A)
-                    : Colors.black.withValues(alpha: 0.25),
-                width: highlighted ? 3 : 1,
-              ),
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: gradientColors,
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
             ),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                if (hasStar)
-                  const Icon(
-                    Icons.star,
-                    color: Color(0xFFFACC15),
-                    size: 30,
-                  ),
-                if (isGate)
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: const Color(0xFF0F172A),
-                      border: Border.all(
-                        color: const Color(0xFF22D3EE),
-                        width: 3,
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Container(
-                      width: 8,
-                      height: 8,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFE0FAFF),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
-                if (highlighted && !isTeal && !isGold)
-                  Container(
-                    width: 12,
-                    height: 12,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFFDE68A),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                if (isTeal || isGold)
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.black.withValues(alpha: 0.25),
-                      border: Border.all(
-                        color: isTeal
-                            ? const Color(0xFFF59E0B)
-                            : const Color(0xFF7DD3FC),
-                        width: 3,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color:
-                              (isTeal
-                                      ? const Color(0xFFF59E0B)
-                                      : const Color(0xFF7DD3FC))
-                                  .withValues(alpha: 0.55),
-                          blurRadius: 10,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: onTap,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: highlighted
+                      ? const Color(0xFFFDE68A)
+                      : Colors.black.withValues(alpha: 0.25),
+                  width: highlighted ? 3 : 1,
+                ),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  if (hasStar)
+                    const Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Icon(
+                          Icons.star,
+                          color: Color(0x66FACC15),
+                          size: 38,
+                        ),
+                        Icon(
+                          Icons.star,
+                          color: Color(0xFFFACC15),
+                          size: 28,
                         ),
                       ],
                     ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      isTeal ? '🦊' : '🐺',
-                      style: const TextStyle(fontSize: 26),
+                  if (isGate)
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: const Color(0xFF0F172A),
+                        border: Border.all(
+                          color: const Color(0xFF22D3EE),
+                          width: 3,
+                        ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x9922D3EE),
+                            blurRadius: 10,
+                          ),
+                        ],
+                      ),
+                      alignment: Alignment.center,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFE0FAFF),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
                     ),
-                  ),
-              ],
+                  if (highlighted && !isTeal && !isGold)
+                    Container(
+                      width: 12,
+                      height: 12,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFFDE68A),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  if (isTeal || isGold)
+                    _CharacterPortrait(
+                      player: isTeal ? Player.teal : Player.gold,
+                      size: 38,
+                      ringWidth: 3,
+                    ),
+                ],
+              ),
             ),
           ),
         ),
