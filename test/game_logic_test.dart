@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:twin_gates/game_logic.dart';
 
@@ -57,6 +59,97 @@ void main() {
       expect(game.applyWall(const Wall(4, 2, true)), isTrue);
       expect(game.goldWalls, 9);
       expect(game.wallError(const Wall(4, 2, false)), isNotNull);
+    });
+  });
+
+  group('shortest path (BFS) and AI strategy', () {
+    test('shortest path from the start is 7 steps and every step is valid', () {
+      final game = TwinGatesGame();
+      for (final player in [Player.teal, Player.gold]) {
+        final path = game.shortestPath(player);
+        expect(path, isNotNull);
+        expect(path!.length - 1, 7);
+        expect(path.first, game.posOf(player));
+        expect(path.last.r, player.goalRow);
+        for (var i = 0; i < path.length - 1; i++) {
+          final a = path[i];
+          final b = path[i + 1];
+          expect(
+            (a.r - b.r).abs() + (a.c - b.c).abs(),
+            1,
+            reason: 'path steps must be orthogonal neighbours',
+          );
+          expect(game.blocked(a, b), isFalse);
+        }
+        expect(game.distanceToGoal(player), path.length - 1);
+      }
+    });
+
+    test('no legal wall ever fully blocks a player', () {
+      final game = TwinGatesGame();
+      for (final action in game.allLegalActions()) {
+        if (action.wall == null) continue;
+        final trial = game.clone()..walls.add(action.wall!);
+        expect(trial.distanceToGoal(Player.teal), isNotNull);
+        expect(trial.distanceToGoal(Player.gold), isNotNull);
+      }
+    });
+
+    test('medium AI takes the immediate winning move', () {
+      final game = TwinGatesGame(
+        teal: const Pos(1, 3),
+        gold: const Pos(4, 3),
+        turn: Player.teal,
+      );
+      final action = game.chooseAiAction(difficulty: 1, random: Random(42));
+      expect(action?.moveTo, const Pos(0, 3));
+    });
+
+    test('hard AI takes the immediate winning move', () {
+      final game = TwinGatesGame(
+        teal: const Pos(1, 3),
+        gold: const Pos(4, 3),
+        turn: Player.teal,
+      );
+      final action = game.chooseAiAction(difficulty: 2, random: Random(42));
+      expect(action?.moveTo, const Pos(0, 3));
+    });
+
+    test('hard AI blocks the opponent with a wall instead of losing next turn', () {
+      // Teal is one step from winning; gold must block the (0,3)
+      // crossing with a wall or it loses on the next move. Moving
+      // forward would let teal win immediately.
+      final game = TwinGatesGame(
+        teal: const Pos(1, 3),
+        gold: const Pos(4, 3),
+        turn: Player.gold,
+      );
+      final action = game.chooseAiAction(difficulty: 2, random: Random(1));
+      expect(action, isNotNull);
+      expect(action!.wall, isNotNull, reason: 'hard AI should block, not move');
+      final trial = game.clone();
+      expect(trial.applyAction(action), isTrue);
+      expect(trial.distanceToGoal(Player.teal), 2);
+    });
+
+    test('AI returns a legal action at every difficulty', () {
+      for (final difficulty in [0, 1, 2]) {
+        final game = TwinGatesGame(turn: Player.gold);
+        final action =
+            game.chooseAiAction(difficulty: difficulty, random: Random(7));
+        expect(action, isNotNull);
+        final trial = game.clone();
+        expect(trial.applyAction(action!), isTrue);
+      }
+    });
+
+    test('easy AI with the same seed always picks the same action', () {
+      final first = TwinGatesGame(turn: Player.gold)
+          .chooseAiAction(difficulty: 0, random: Random(123));
+      final second = TwinGatesGame(turn: Player.gold)
+          .chooseAiAction(difficulty: 0, random: Random(123));
+      expect(first?.moveTo, second?.moveTo);
+      expect(first?.wall, second?.wall);
     });
   });
 
